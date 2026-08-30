@@ -1,0 +1,953 @@
+// Toast — restaurant management platform
+// All monetary values are stored as integers in the smallest currency unit (cents).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  OWNER
+  ADMIN
+  MANAGER
+  SERVER
+  BARTENDER
+  KITCHEN
+  CASHIER
+  READ_ONLY
+}
+
+enum RestaurantStatus {
+  ACTIVE
+  ONBOARDING
+  SUSPENDED
+  CLOSED
+}
+
+enum ServiceModel {
+  FULL_SERVICE
+  QUICK_SERVICE
+  CAFE_BAKERY
+  BAR_NIGHTCLUB
+  PIZZA
+  FOOD_TRUCK
+  FINE_DINING
+  RETAIL
+}
+
+enum OrderChannel {
+  POS
+  ONLINE
+  KIOSK
+  MOBILE_APP
+  PHONE
+  THIRD_PARTY
+  CATERING
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEOUT
+  DELIVERY
+  CURBSIDE
+  DRIVE_THRU
+}
+
+enum OrderStatus {
+  DRAFT
+  OPEN
+  SENT
+  IN_PROGRESS
+  READY
+  COMPLETED
+  CANCELED
+  REFUNDED
+}
+
+enum FulfillmentStatus {
+  UNFULFILLED
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  FULFILLED
+  CANCELED
+}
+
+enum PaymentMethod {
+  CARD
+  CASH
+  GIFT_CARD
+  HOUSE_ACCOUNT
+  EXTERNAL
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  VOIDED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED_AMOUNT
+}
+
+enum DiscountScope {
+  CHECK
+  ITEM
+}
+
+enum TableStatus {
+  AVAILABLE
+  SEATED
+  DIRTY
+  RESERVED
+  OUT_OF_SERVICE
+}
+
+enum ItemStatus {
+  AVAILABLE
+  OUT_OF_STOCK
+  HIDDEN
+}
+
+enum TimeEntryStatus {
+  CLOCKED_IN
+  ON_BREAK
+  CLOCKED_OUT
+}
+
+enum DeviceType {
+  TERMINAL
+  HANDHELD
+  KDS
+  PRINTER
+  KIOSK
+  CARD_READER
+}
+
+enum DeviceStatus {
+  ONLINE
+  OFFLINE
+  NEEDS_SETUP
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SUBMITTED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELED
+}
+
+// ---------------------------------------------------------------------------
+// Tenancy & identity
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id           String       @id @default(cuid())
+  name         String
+  slug         String       @unique
+  legalName    String?
+  supportEmail String?
+  phone        String?
+  timezone     String       @default("America/New_York")
+  currency     String       @default("USD")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  restaurants  Restaurant[]
+  users        User[]
+  customers    Customer[]
+  giftCards    GiftCard[]
+  auditLogs    AuditLog[]
+
+  @@index([slug])
+}
+
+model User {
+  id             String   @id @default(cuid())
+  organizationId String
+  email          String   @unique
+  passwordHash   String
+  firstName      String
+  lastName       String
+  phone          String?
+  avatarUrl      String?
+  pin            String?  // hashed 4-6 digit POS quick-login pin
+  jobTitle       String?
+  hourlyRateCents Int?
+  isActive       Boolean  @default(true)
+  emailVerifiedAt DateTime?
+  lastLoginAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  memberships    Membership[]
+  refreshTokens  RefreshToken[]
+  resetTokens    PasswordResetToken[]
+  timeEntries    TimeEntry[]
+  ordersOpened   Order[]      @relation("OrderServer")
+  auditLogs      AuditLog[]
+
+  @@index([organizationId])
+  @@index([email])
+}
+
+model Membership {
+  id           String   @id @default(cuid())
+  userId       String
+  restaurantId String
+  role         Role     @default(SERVER)
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+  @@index([restaurantId])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  userAgent String?
+  ip        String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Restaurant / location
+// ---------------------------------------------------------------------------
+
+model Restaurant {
+  id             String           @id @default(cuid())
+  organizationId String
+  name           String
+  slug           String           @unique
+  status         RestaurantStatus @default(ACTIVE)
+  serviceModel   ServiceModel     @default(FULL_SERVICE)
+  description    String?
+  logoUrl        String?
+  heroImageUrl   String?
+  email          String?
+  phone          String?
+  addressLine1   String?
+  addressLine2   String?
+  city           String?
+  state          String?
+  postalCode     String?
+  country        String           @default("US")
+  latitude       Float?
+  longitude      Float?
+  timezone       String           @default("America/New_York")
+  currency       String           @default("USD")
+
+  // Operational settings
+  onlineOrderingEnabled Boolean @default(true)
+  deliveryEnabled       Boolean @default(false)
+  curbsideEnabled       Boolean @default(false)
+  tippingEnabled        Boolean @default(true)
+  defaultPrepMinutes    Int     @default(20)
+  deliveryFeeCents      Int     @default(0)
+  deliveryMinimumCents  Int     @default(0)
+  autoGratuityPercent   Float?
+  autoGratuityPartySize Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  memberships     Membership[]
+  hours           BusinessHour[]
+  menus           Menu[]
+  modifierGroups  ModifierGroup[]
+  diningOptions   DiningOption[]
+  taxRates        TaxRate[]
+  discounts       Discount[]
+  serviceCharges  ServiceCharge[]
+  sections        Section[]
+  tables          RestaurantTable[]
+  orders          Order[]
+  payments        Payment[]
+  timeEntries     TimeEntry[]
+  devices         Device[]
+  inventoryItems  InventoryItem[]
+  vendors         Vendor[]
+  purchaseOrders  PurchaseOrder[]
+  campaigns       Campaign[]
+  reservations    Reservation[]
+
+  @@index([organizationId])
+  @@index([slug])
+}
+
+model BusinessHour {
+  id           String  @id @default(cuid())
+  restaurantId String
+  dayOfWeek    Int // 0 = Sunday
+  opensAt      String // "09:00"
+  closesAt     String // "22:00"
+  isClosed     Boolean @default(false)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, dayOfWeek])
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+// ---------------------------------------------------------------------------
+
+model Menu {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  description  String?
+  position     Int      @default(0)
+  isActive     Boolean  @default(true)
+  availableFrom String? // "11:00"
+  availableTo   String? // "22:00"
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  groups     MenuGroup[]
+
+  @@index([restaurantId])
+}
+
+model MenuGroup {
+  id          String   @id @default(cuid())
+  menuId      String
+  name        String
+  description String?
+  position    Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  menu  Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  items MenuItem[]
+
+  @@index([menuId])
+}
+
+model MenuItem {
+  id           String     @id @default(cuid())
+  menuGroupId  String
+  name         String
+  description  String?
+  sku          String?
+  plu          String?
+  priceCents   Int        @default(0)
+  costCents    Int?
+  imageUrl     String?
+  calories     Int?
+  position     Int        @default(0)
+  status       ItemStatus @default(AVAILABLE)
+  isTaxable    Boolean    @default(true)
+  taxRateId    String?
+  prepMinutes  Int?
+  allergens    String[]   @default([])
+  tags         String[]   @default([])
+  popular      Boolean    @default(false)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  menuGroup      MenuGroup                @relation(fields: [menuGroupId], references: [id], onDelete: Cascade)
+  taxRate        TaxRate?                 @relation(fields: [taxRateId], references: [id])
+  modifierGroups MenuItemModifierGroup[]
+  orderItems     OrderItem[]
+  recipeLines    RecipeLine[]
+
+  @@index([menuGroupId])
+}
+
+model ModifierGroup {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  name          String
+  minSelections Int      @default(0)
+  maxSelections Int      @default(1)
+  isRequired    Boolean  @default(false)
+  position      Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  restaurant Restaurant              @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  modifiers  Modifier[]
+  menuItems  MenuItemModifierGroup[]
+
+  @@index([restaurantId])
+}
+
+model Modifier {
+  id              String   @id @default(cuid())
+  modifierGroupId String
+  name            String
+  priceCents      Int      @default(0)
+  position        Int      @default(0)
+  isDefault       Boolean  @default(false)
+  status          ItemStatus @default(AVAILABLE)
+
+  modifierGroup ModifierGroup       @relation(fields: [modifierGroupId], references: [id], onDelete: Cascade)
+  orderItemMods OrderItemModifier[]
+
+  @@index([modifierGroupId])
+}
+
+model MenuItemModifierGroup {
+  id              String @id @default(cuid())
+  menuItemId      String
+  modifierGroupId String
+  position        Int    @default(0)
+
+  menuItem      MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  modifierGroup ModifierGroup @relation(fields: [modifierGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemId, modifierGroupId])
+}
+
+// ---------------------------------------------------------------------------
+// Configuration: taxes, discounts, dining options, service charges
+// ---------------------------------------------------------------------------
+
+model TaxRate {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  ratePercent  Float
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItems  MenuItem[]
+
+  @@index([restaurantId])
+}
+
+model DiningOption {
+  id           String    @id @default(cuid())
+  restaurantId String
+  name         String
+  orderType    OrderType @default(DINE_IN)
+  isDefault    Boolean   @default(false)
+  isActive     Boolean   @default(true)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders     Order[]
+
+  @@index([restaurantId])
+}
+
+model Discount {
+  id            String        @id @default(cuid())
+  restaurantId  String
+  name          String
+  code          String?
+  type          DiscountType  @default(PERCENT)
+  scope         DiscountScope @default(CHECK)
+  amount        Float // percent (0-100) or cents depending on type
+  isActive      Boolean       @default(true)
+  requiresManager Boolean     @default(false)
+  startsAt      DateTime?
+  endsAt        DateTime?
+  createdAt     DateTime      @default(now())
+
+  restaurant Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders     OrderDiscount[]
+
+  @@index([restaurantId])
+}
+
+model ServiceCharge {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  percent      Float?
+  amountCents  Int?
+  isTaxable    Boolean  @default(false)
+  isGratuity   Boolean  @default(false)
+  isActive     Boolean  @default(true)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+}
+
+// ---------------------------------------------------------------------------
+// Floor plan
+// ---------------------------------------------------------------------------
+
+model Section {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  position     Int      @default(0)
+
+  restaurant Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tables     RestaurantTable[]
+
+  @@index([restaurantId])
+}
+
+model RestaurantTable {
+  id           String      @id @default(cuid())
+  restaurantId String
+  sectionId    String?
+  name         String
+  seats        Int         @default(4)
+  status       TableStatus @default(AVAILABLE)
+  posX         Int         @default(0)
+  posY         Int         @default(0)
+  shape        String      @default("square")
+
+  restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  section      Section?      @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  orders       Order[]
+  reservations Reservation[]
+
+  @@index([restaurantId])
+}
+
+// ---------------------------------------------------------------------------
+// Customers & loyalty
+// ---------------------------------------------------------------------------
+
+model Customer {
+  id             String   @id @default(cuid())
+  organizationId String
+  firstName      String
+  lastName       String
+  email          String?
+  phone          String?
+  birthday       DateTime?
+  notes          String?
+  marketingOptIn Boolean  @default(false)
+  loyaltyPoints  Int      @default(0)
+  totalSpentCents Int     @default(0)
+  visitCount     Int      @default(0)
+  lastVisitAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  orders       Order[]
+  reservations Reservation[]
+  giftCards    GiftCard[]
+
+  @@unique([organizationId, email])
+  @@index([organizationId])
+}
+
+model Reservation {
+  id           String   @id @default(cuid())
+  restaurantId String
+  customerId   String?
+  tableId      String?
+  guestName    String
+  guestPhone   String?
+  partySize    Int      @default(2)
+  reservedFor  DateTime
+  status       String   @default("BOOKED")
+  notes        String?
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  customer   Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  table      RestaurantTable? @relation(fields: [tableId], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, reservedFor])
+}
+
+// ---------------------------------------------------------------------------
+// Orders & payments
+// ---------------------------------------------------------------------------
+
+model Order {
+  id             String            @id @default(cuid())
+  restaurantId   String
+  orderNumber    Int
+  channel        OrderChannel      @default(POS)
+  type           OrderType         @default(DINE_IN)
+  status         OrderStatus       @default(OPEN)
+  fulfillment    FulfillmentStatus @default(UNFULFILLED)
+  diningOptionId String?
+  tableId        String?
+  serverId       String?
+  customerId     String?
+  guestCount     Int               @default(1)
+  guestName      String?
+  guestPhone     String?
+  guestEmail     String?
+
+  subtotalCents      Int @default(0)
+  discountCents      Int @default(0)
+  serviceChargeCents Int @default(0)
+  taxCents           Int @default(0)
+  tipCents           Int @default(0)
+  totalCents         Int @default(0)
+  paidCents          Int @default(0)
+  refundedCents      Int @default(0)
+
+  notes           String?
+  deliveryAddress String?
+  scheduledFor    DateTime?
+  openedAt        DateTime  @default(now())
+  closedAt        DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  restaurant   Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  diningOption DiningOption?    @relation(fields: [diningOptionId], references: [id], onDelete: SetNull)
+  table        RestaurantTable? @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  server       User?            @relation("OrderServer", fields: [serverId], references: [id], onDelete: SetNull)
+  customer     Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items        OrderItem[]
+  payments     Payment[]
+  discounts    OrderDiscount[]
+
+  @@unique([restaurantId, orderNumber])
+  @@index([restaurantId, status])
+  @@index([restaurantId, createdAt])
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  menuItemId  String?
+  name        String
+  quantity    Int      @default(1)
+  unitPriceCents Int   @default(0)
+  modifiersCents Int   @default(0)
+  discountCents  Int   @default(0)
+  taxCents       Int   @default(0)
+  totalCents     Int   @default(0)
+  notes       String?
+  seatNumber  Int?
+  course      String?
+  voided      Boolean  @default(false)
+  sentAt      DateTime?
+  createdAt   DateTime @default(now())
+
+  order     Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem  MenuItem?           @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  modifiers OrderItemModifier[]
+
+  @@index([orderId])
+}
+
+model OrderItemModifier {
+  id          String @id @default(cuid())
+  orderItemId String
+  modifierId  String?
+  name        String
+  priceCents  Int    @default(0)
+  quantity    Int    @default(1)
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  modifier  Modifier? @relation(fields: [modifierId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+}
+
+model OrderDiscount {
+  id          String @id @default(cuid())
+  orderId     String
+  discountId  String?
+  name        String
+  amountCents Int    @default(0)
+
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  discount Discount? @relation(fields: [discountId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  restaurantId  String
+  orderId       String
+  method        PaymentMethod @default(CARD)
+  status        PaymentStatus @default(CAPTURED)
+  amountCents   Int
+  tipCents      Int           @default(0)
+  refundedCents Int           @default(0)
+  cardBrand     String?
+  cardLast4     String?
+  authCode      String?
+  reference     String        @unique
+  processedAt   DateTime      @default(now())
+  createdAt     DateTime      @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refunds    Refund[]
+
+  @@index([restaurantId, processedAt])
+  @@index([orderId])
+}
+
+model Refund {
+  id          String   @id @default(cuid())
+  paymentId   String
+  amountCents Int
+  reason      String?
+  createdAt   DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+}
+
+// ---------------------------------------------------------------------------
+// Labor
+// ---------------------------------------------------------------------------
+
+model TimeEntry {
+  id           String          @id @default(cuid())
+  restaurantId String
+  userId       String
+  status       TimeEntryStatus @default(CLOCKED_IN)
+  clockInAt    DateTime        @default(now())
+  clockOutAt   DateTime?
+  breakMinutes Int             @default(0)
+  jobTitle     String?
+  hourlyRateCents Int?
+  declaredTipsCents Int        @default(0)
+  createdAt    DateTime        @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, clockInAt])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Inventory
+// ---------------------------------------------------------------------------
+
+model Vendor {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  contactName  String?
+  email        String?
+  phone        String?
+  createdAt    DateTime @default(now())
+
+  restaurant     Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  inventoryItems InventoryItem[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([restaurantId])
+}
+
+model InventoryItem {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  vendorId      String?
+  name          String
+  sku           String?
+  unit          String   @default("each")
+  quantityOnHand Float   @default(0)
+  parLevel      Float    @default(0)
+  reorderPoint  Float    @default(0)
+  unitCostCents Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  restaurant Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  vendor     Vendor?             @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  recipeLines RecipeLine[]
+  poLines    PurchaseOrderLine[]
+
+  @@index([restaurantId])
+}
+
+model RecipeLine {
+  id              String @id @default(cuid())
+  menuItemId      String
+  inventoryItemId String
+  quantity        Float  @default(1)
+
+  menuItem      MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemId, inventoryItemId])
+}
+
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  restaurantId String
+  vendorId     String?
+  number       String
+  status       PurchaseOrderStatus @default(DRAFT)
+  totalCents   Int                 @default(0)
+  expectedAt   DateTime?
+  receivedAt   DateTime?
+  createdAt    DateTime            @default(now())
+
+  restaurant Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  vendor     Vendor?             @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  lines      PurchaseOrderLine[]
+
+  @@index([restaurantId])
+}
+
+model PurchaseOrderLine {
+  id              String @id @default(cuid())
+  purchaseOrderId String
+  inventoryItemId String?
+  name            String
+  quantity        Float  @default(1)
+  unitCostCents   Int    @default(0)
+  receivedQty     Float  @default(0)
+
+  purchaseOrder PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+
+  @@index([purchaseOrderId])
+}
+
+// ---------------------------------------------------------------------------
+// Marketing
+// ---------------------------------------------------------------------------
+
+model Campaign {
+  id           String         @id @default(cuid())
+  restaurantId String
+  name         String
+  channel      String         @default("EMAIL")
+  subject      String?
+  body         String?
+  status       CampaignStatus @default(DRAFT)
+  audience     String         @default("ALL")
+  scheduledFor DateTime?
+  sentAt       DateTime?
+  recipients   Int            @default(0)
+  opens        Int            @default(0)
+  clicks       Int            @default(0)
+  revenueCents Int            @default(0)
+  createdAt    DateTime       @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+}
+
+model GiftCard {
+  id             String   @id @default(cuid())
+  organizationId String
+  customerId     String?
+  code           String   @unique
+  balanceCents   Int      @default(0)
+  initialCents   Int      @default(0)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  customer     Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+}
+
+// ---------------------------------------------------------------------------
+// Devices & audit
+// ---------------------------------------------------------------------------
+
+model Device {
+  id           String       @id @default(cuid())
+  restaurantId String
+  name         String
+  type         DeviceType   @default(TERMINAL)
+  status       DeviceStatus @default(NEEDS_SETUP)
+  serialNumber String?
+  lastSeenAt   DateTime?
+  createdAt    DateTime     @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         String
+  entity         String
+  entityId       String?
+  metadata       Json?
+  ip             String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Marketing site: demo requests
+// ---------------------------------------------------------------------------
+
+model Lead {
+  id            String   @id @default(cuid())
+  firstName     String
+  lastName      String
+  email         String
+  phone         String?
+  restaurantName String?
+  locations     String?
+  serviceModel  String?
+  message       String?
+  source        String   @default("website")
+  createdAt     DateTime @default(now())
+
+  @@index([email])
+}
