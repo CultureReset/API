@@ -288,7 +288,12 @@ storefrontRouter.post(
         orderId: order.id,
         orderNumber: order.orderNumber,
         status: order.status,
+        // `totalCents` excludes the tip, matching how checks are totalled
+        // everywhere else. `amountChargedCents` is what actually hit the card,
+        // and is the number to show the guest.
         totalCents: order.totalCents,
+        tipCents: order.tipCents,
+        amountChargedCents: order.totalCents + order.tipCents,
         estimatedReadyMinutes: restaurant.defaultPrepMinutes,
         order,
       },

@@ -6,7 +6,7 @@ import { env } from '../../config/env';
 import { ttlToMs } from '../../lib/jwt';
 import { prisma } from '../../lib/prisma';
 import { requireAuth } from '../../middleware/auth';
-import { authLimiter } from '../../middleware/rateLimit';
+import { authIpLimiter, authLimiter } from '../../middleware/rateLimit';
 import { validate } from '../../middleware/validate';
 import * as authService from './auth.service';
 import { publicUserSelect } from './auth.service';
@@ -22,6 +22,10 @@ import {
 } from './auth.schema';
 
 export const authRouter = Router();
+
+// Every auth route sits behind the per-IP backstop; the credential routes add
+// the tighter per-account limiter on top.
+authRouter.use(authIpLimiter);
 
 const refreshCookie = 'refreshToken';
 

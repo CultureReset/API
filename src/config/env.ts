@@ -42,7 +42,13 @@ export const env = {
   bcryptRounds: int('BCRYPT_ROUNDS', 10),
   rateLimit: {
     windowMs: int('RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
-    max: int('RATE_LIMIT_MAX', 1000),
-    authMax: int('AUTH_RATE_LIMIT_MAX', 20),
+    // Per IP. A busy location NATs several terminals plus the dashboard's
+    // polling behind one address, so this has to clear that comfortably.
+    max: int('RATE_LIMIT_MAX', 3000),
+    // Per IP+account. Generous enough that a shared restaurant IP is never
+    // the thing that blocks a shift change.
+    authMax: int('AUTH_RATE_LIMIT_MAX', 30),
+    // Backstop across every account from one IP.
+    authIpMax: int('AUTH_IP_RATE_LIMIT_MAX', 300),
   },
 };

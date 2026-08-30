@@ -80,6 +80,20 @@ All amounts are integer cents. `lib/money.ts` is the only place rounding
 happens. Pricing order: line totals → check discounts → service charges → tax on
 the post-discount taxable base → tip at payment time.
 
+`order.totalCents` **excludes** the tip, which lives on the payment alongside
+the amount. Anything guest-facing therefore has to add the two back together —
+the storefront order response returns `amountChargedCents` for exactly that, so
+a guest is never quoted one number and charged another.
+
+### Rate limiting
+
+The credential limiter is keyed on IP **and** the account being targeted. Every
+terminal in a restaurant shares one public address, so an IP-only budget would
+lock the whole staff out at shift change while barely slowing an attacker
+working through a list of accounts. A looser per-IP backstop
+(`AUTH_IP_RATE_LIMIT_MAX`) still stops one address cycling through many
+accounts.
+
 ---
 
 ## Endpoints

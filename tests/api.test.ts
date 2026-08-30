@@ -7,6 +7,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
 import { prisma } from '../src/lib/prisma';
+import { credentialKey } from '../src/middleware/rateLimit';
 
 const app = createApp();
 let databaseUp = false;
@@ -163,5 +164,113 @@ describe('public storefront', () => {
     if (!databaseUp) return;
     const res = await request(app).get('/api/v1/storefront/not-a-real-restaurant');
     expect(res.status).toBe(404);
+  });
+
+  it('quotes tax before checkout so the guest total is not a guess', async () => {
+    if (!databaseUp) return;
+
+    const menu = await request(app).get('/api/v1/storefront/harbor-and-vine-seaport');
+    const item = menu.body.data.menus[0].groups[0].items[0];
+
+    const quote = await request(app)
+      .post('/api/v1/storefront/harbor-and-vine-seaport/quote')
+      .send({ items: [{ menuItemId: item.id, quantity: 2 }] });
+
+    expect(quote.status).toBe(200);
+    expect(quote.body.data.subtotalCents).toBe(item.priceCents * 2);
+    expect(quote.body.data.taxCents).toBeGreaterThan(0);
+    expect(quote.body.data.totalCents).toBe(
+      quote.body.data.subtotalCents - quote.body.data.discountCents + quote.body.data.taxCents,
+    );
+  });
+
+  it('reports the amount actually charged, tip included', async () => {
+    if (!databaseUp) return;
+
+    const menu = await request(app).get('/api/v1/storefront/harbor-and-vine-seaport');
+    const item = menu.body.data.menus[0].groups[0].items[0];
+    const tipCents = 500;
+
+    const placed = await request(app)
+      .post('/api/v1/storefront/harbor-and-vine-seaport/orders')
+      .send({
+        type: 'TAKEOUT',
+        guestName: 'Test Guest',
+        guestPhone: '6175550000',
+        tipCents,
+        items: [{ menuItemId: item.id, quantity: 1 }],
+      });
+
+    expect(placed.status).toBe(201);
+    const body = placed.body.data;
+
+    // The tip sits outside totalCents, matching how checks total everywhere
+    // else — so the guest-facing number has to add it back.
+    expect(body.tipCents).toBe(tipCents);
+    expect(body.amountChargedCents).toBe(body.totalCents + tipCents);
+
+    // And that is exactly what the payment recorded.
+    const payment = body.order.payments[0];
+    expect(payment.amountCents + payment.tipCents).toBe(body.amountChargedCents);
+  });
+
+  it('rejects a delivery order below the minimum', async () => {
+    if (!databaseUp) return;
+
+    const menu = await request(app).get('/api/v1/storefront/harbor-and-vine-seaport');
+    const cheapest = menu.body.data.menus[0].groups
+      .flatMap((g: { items: { id: string; priceCents: number }[] }) => g.items)
+      .sort((a: { priceCents: number }, b: { priceCents: number }) => a.priceCents - b.priceCents)[0];
+
+    const res = await request(app)
+      .post('/api/v1/storefront/harbor-and-vine-seaport/orders')
+      .send({
+        type: 'DELIVERY',
+        guestName: 'Test Guest',
+        guestPhone: '6175550000',
+        deliveryAddress: '1 Test St',
+        items: [{ menuItemId: cheapest.id, quantity: 1 }],
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toMatch(/minimum/i);
+  });
+});
+
+describe('auth rate limiting', () => {
+  it('keys the credential limiter per account, not per IP alone', () => {
+    // Every device in a restaurant shares one public address, so a run of
+    // failed logins against one account must not consume another's budget.
+    const ip = '203.0.113.7';
+    const a = credentialKey({ ip, body: { email: 'maya@harborandvine.com' } } as never);
+    const b = credentialKey({ ip, body: { email: 'priya@harborandvine.com' } } as never);
+
+    expect(a).not.toBe(b);
+    expect(a).toContain(ip);
+  });
+
+  it('treats the same account from one address as one bucket', () => {
+    const ip = '203.0.113.7';
+    expect(credentialKey({ ip, body: { email: 'Maya@Harborandvine.com ' } } as never)).toBe(
+      credentialKey({ ip, body: { email: 'maya@harborandvine.com' } } as never),
+    );
+  });
+
+  it('collapses IPv6 to its /64 prefix so rotation does not reset the budget', () => {
+    const first = credentialKey({
+      ip: '2001:db8:1234:5678:aaaa:bbbb:cccc:dddd',
+      body: { email: 'a@example.com' },
+    } as never);
+    const second = credentialKey({
+      ip: '2001:db8:1234:5678:1111:2222:3333:4444',
+      body: { email: 'a@example.com' },
+    } as never);
+
+    expect(first).toBe(second);
+  });
+
+  it('falls back to the restaurant for PIN logins, which carry no email', () => {
+    const key = credentialKey({ ip: '198.51.100.4', body: { restaurantId: 'rest_123' } } as never);
+    expect(key).toBe('198.51.100.4:rest_123');
   });
 });
